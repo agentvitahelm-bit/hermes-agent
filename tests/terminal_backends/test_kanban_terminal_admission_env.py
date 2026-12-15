@@ -39,6 +39,7 @@ def _set_owned_worker(monkeypatch, *, task: str = "t_owned", run_id: str = "73")
     monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", "claim-secret")
     monkeypatch.setenv("HERMES_KANBAN_GOAL_MODE", "strict")
     monkeypatch.setenv("HERMES_KANBAN_GOAL_MAX_TURNS", "9")
+    monkeypatch.setenv("HERMES_PROFILE", "builder")
     monkeypatch.setenv("HERMES_KANBAN_BOARD", "product")
     monkeypatch.setenv("HERMES_KANBAN_DB", "/boards/product/kanban.db")
     monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", "/workspaces/t_owned")
@@ -61,6 +62,7 @@ def test_owned_worker_terminal_env_bridges_only_exact_readonly_aliases(
     assert env["HERMES_KANBAN_DB"] == "/boards/product/kanban.db"
     assert env["HERMES_KANBAN_WORKSPACE"] == "/workspaces/t_owned"
     assert env["HERMES_KANBAN_WORKSPACES_ROOT"] == "/workspaces"
+    assert env["HERMES_PROFILE"] == "builder"
     assert caller_env == {TASK_ALIAS: "spoof-task", RUN_ALIAS: "999"}
 
 
