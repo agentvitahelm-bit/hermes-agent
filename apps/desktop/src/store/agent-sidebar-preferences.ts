@@ -56,6 +56,18 @@ export const $portalGroupChatsSectionOpen = persistentAtom(
   Codecs.bool
 )
 
+/** Redesign-only project-folder visibility. Hiding folders keeps their chats in each agent's flat
+ * session list rather than hiding those chats with the folders. */
+export const $portalSidebarShowProjects = persistentAtom(
+  'hermes.desktop.portalSidebar.showProjects.global.v1',
+  true,
+  Codecs.bool
+)
+
+export function setPortalSidebarShowProjects(showProjects: boolean): void {
+  $portalSidebarShowProjects.set(showProjects)
+}
+
 /** A hand-made order for one agent's chats: durable session ids as arranged, and when. */
 export interface AgentChatOrder {
   at: number

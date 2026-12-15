@@ -18,6 +18,7 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { $portalSidebarShowProjects, setPortalSidebarShowProjects } from '@/store/agent-sidebar-preferences'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
 import {
   $sidebarOrdering,
@@ -52,13 +53,16 @@ function OptionGlyph({ option }: { option: FilterOption }) {
     return <span aria-hidden className={cn('shrink-0', option.dot)} />
   }
 
-  return option.icon ? <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" /> : null
+  return option.icon ? (
+    <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" />
+  ) : null
 }
 
 /** Reset only the filter & sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */
 export function resetPortalSidebarFilters(via?: DesktopActionVia): void {
   $sidebarStatusFilter.set([])
   setSidebarShowArchived(false)
+  setPortalSidebarShowProjects(true)
   applySidebarHideMessagingChange(false, via)
 
   if (effectivePortalOrdering($sidebarOrdering.get()) !== 'updated') {
@@ -72,8 +76,9 @@ export function usePortalFilterCustomized(): boolean {
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+  const showProjects = useStore($portalSidebarShowProjects)
 
-  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging, showProjects)
 }
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
@@ -86,6 +91,7 @@ export function PortalFilterMenu() {
   const showArchived = useStore($sidebarShowArchived)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+  const showProjects = useStore($portalSidebarShowProjects)
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
 
@@ -161,6 +167,16 @@ export function PortalFilterMenu() {
 
         <DropdownMenuGroup>
           <DropdownMenuCheckboxItem
+            checked={showProjects}
+            onSelect={event => {
+              keepOpen(event)
+              setPortalSidebarShowProjects(!showProjects)
+            }}
+          >
+            <Codicon aria-hidden className="text-muted-foreground" name="folder" size="0.8125rem" />
+            {t.sidebar.showProjects}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
             checked={showArchived}
             onSelect={event => {
               keepOpen(event)
@@ -209,8 +225,9 @@ export function PortalActiveFilterBar() {
   const showArchived = useStore($sidebarShowArchived)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+  const showProjects = useStore($portalSidebarShowProjects)
 
-  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
+  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging, showProjects)) {
     return null
   }
 
@@ -239,6 +256,10 @@ export function PortalActiveFilterBar() {
 
   if (hideMessaging) {
     parts.push(f.messagingChatsHidden)
+  }
+
+  if (!showProjects) {
+    parts.push(t.sidebar.showSessions)
   }
 
   for (const status of statusFilter) {

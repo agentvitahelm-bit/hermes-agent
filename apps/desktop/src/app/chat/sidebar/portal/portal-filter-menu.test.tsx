@@ -70,10 +70,9 @@ describe('portal-session-filter (HADESK-247)', () => {
   it('filters sessions by selected status buckets (folding background/stalled into working)', () => {
     expect(filterPortalSessions([s1, s2, s3], [], dots).map(s => s.id)).toEqual(['s1', 's2', 's3'])
     expect(filterPortalSessions([s1, s2, s3], ['unread', 'working'], dots).map(s => s.id)).toEqual(['s2', 's3'])
-    expect(filterPortalSessions([s1, s2, s3], ['working'], { s1: 'background', s2: 'idle', s3: 'stalled' }).map(s => s.id)).toEqual([
-      's1',
-      's3'
-    ])
+    expect(
+      filterPortalSessions([s1, s2, s3], ['working'], { s1: 'background', s2: 'idle', s3: 'stalled' }).map(s => s.id)
+    ).toEqual(['s1', 's3'])
   })
 
   it('sorts sessions by created, status, tokens, and cost while preserving drag order on updated', () => {
@@ -120,6 +119,32 @@ describe('PortalFilterMenu & PortalActiveFilterBar (HADESK-247)', () => {
     expect($sidebarShowArchived.get()).toBe(false)
     expect(toggle.getAttribute('data-active')).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('can hide project folders and restores them when filters reset', async () => {
+    render(
+      <RootTooltipProvider>
+        <PortalFilterMenu />
+        <PortalActiveFilterBar />
+      </RootTooltipProvider>
+    )
+
+    openMenu()
+    const showProjects = await screen.findByRole('menuitemcheckbox', { name: en.sidebar.showProjects })
+    expect(showProjects.getAttribute('data-state')).toBe('checked')
+
+    fireEvent.click(showProjects)
+    expect(showProjects.getAttribute('data-state')).toBe('unchecked')
+    fireEvent.keyDown(globalThis.document.activeElement ?? globalThis.document.body, { key: 'Escape' })
+    expect(screen.getByRole('status').textContent).toContain(en.sidebar.showSessions)
+
+    fireEvent.click(screen.getByRole('button', { name: en.sidebar.filter.resetToDefaults }))
+    expect(screen.queryByRole('status')).toBeNull()
+
+    openMenu()
+    expect(
+      (await screen.findByRole('menuitemcheckbox', { name: en.sidebar.showProjects })).getAttribute('data-state')
+    ).toBe('checked')
   })
 
   it('hides Cost ordering until at least one loaded session reports spend', async () => {

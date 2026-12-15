@@ -25,6 +25,7 @@ export function bucketAgentSessions<Row extends SessionInfo>(
     backendOwnerMap?: ReadonlyMap<string, string>
     backendSupportsProjectId: boolean
     draftsLoose: boolean
+    groupProjects: boolean
     optimisticMap: Readonly<Record<string, string | null | undefined>>
     owner: AgentSidebarOwner
     resolvedMap?: ReadonlyMap<string, string | null>
@@ -37,6 +38,10 @@ export function bucketAgentSessions<Row extends SessionInfo>(
   }
 
   const projectOf = (row: Row): null | string => {
+    if (!context.groupProjects) {
+      return null
+    }
+
     if (row.provisional && context.draftsLoose) {
       return null
     }

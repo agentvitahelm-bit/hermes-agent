@@ -2,7 +2,12 @@ import type { SessionInfo } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
-import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
+import {
+  type SessionDotState,
+  sessionStatusBucket,
+  type SessionStatusBucket,
+  sessionStatusRank
+} from '@/store/session-dot-state'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 
 import { orderAgentChats } from './agent-chat-order'
@@ -25,11 +30,13 @@ export function isPortalFilterViewCustomized(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
   ordering: SidebarOrdering,
-  hideMessaging = false
+  hideMessaging = false,
+  showProjects = true
 ): boolean {
   return (
     hasPortalSessionFilter(statusFilter, showArchived, hideMessaging) ||
-    effectivePortalOrdering(ordering) !== 'updated'
+    effectivePortalOrdering(ordering) !== 'updated' ||
+    !showProjects
   )
 }
 function effectiveDotState(
