@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent.delegation_context import terminal_kanban_admission_env
+from agent.delegation_context import KANBAN_ADMISSION_ENV_KEYS, terminal_kanban_admission_env
 from agent.runtime_cwd import process_cwd
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
@@ -1508,7 +1508,12 @@ class LocalEnvironment(BaseEnvironment):
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
-        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+        return tuple(sorted({
+            *super()._snapshot_excluded_passthrough_names(),
+            *session_env_names(),
+            *KANBAN_ADMISSION_ENV_KEYS,
+            *declared,
+        }))
 
     def _captured_env_names(self) -> set[str]:
         """Every env name this terminal's commands may get: the process and backend env, the secret

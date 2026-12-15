@@ -445,3 +445,27 @@ def test_model_terminal_launch_is_the_explicit_admission_boundary(
     assert observed[0][TASK_ALIAS] == "t_owned"
     assert observed[0][RUN_ALIAS] == "73"
     assert not set(NATIVE_IDENTITY) & observed[0].keys()
+
+
+def test_admission_aliases_never_persist_into_later_generic_shells(monkeypatch, tmp_path):
+    from terminal_backends.local import LocalEnvironment
+    from tools.builtin.files.operations import ShellFileOperations
+
+    _set_owned_worker(monkeypatch)
+    env = LocalEnvironment(cwd=str(tmp_path))
+    probe = (
+        "printf '%s|%s\\n' "
+        '"${HERMES_KANBAN_ADMISSION_TASK-}" '
+        '"${HERMES_KANBAN_ADMISSION_RUN_ID-}"'
+    )
+    try:
+        with terminal_kanban_admission():
+            admitted = env.execute(probe)
+        generic = env.execute(probe)
+        internal = ShellFileOperations(env, cwd=str(tmp_path)).shell.run(probe)
+
+        assert admitted["output"].strip() == "t_owned|73"
+        assert generic["output"].strip() == "|"
+        assert internal.stdout.strip() == "|"
+    finally:
+        env.cleanup()
