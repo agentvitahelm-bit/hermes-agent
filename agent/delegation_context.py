@@ -17,6 +17,11 @@ _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_
 # Any in-process execution that is NOT the dispatcher-owned worker (cron jobs). Kept separate
 # so delegate_task-specific behaviour (subprocess env scrubbing, its error strings) is unchanged.
 _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatcher_owned_context", default=False)
+# Foreground execution is shared by the terminal tool and internal shell-backed
+# file operations. Only the former may bridge read-only Kanban admission identity.
+_TERMINAL_KANBAN_ADMISSION_SUPPRESSED: ContextVar[bool] = ContextVar(
+    "hermes_terminal_kanban_admission_suppressed", default=False
+)
 
 DELEGATED_CHILD_ENV_MARKER = "HERMES_DELEGATED_CHILD_CONTEXT"
 KANBAN_ADMISSION_TASK_ENV = "HERMES_KANBAN_ADMISSION_TASK"
@@ -82,6 +87,20 @@ def is_dispatcher_owned_worker_context() -> bool:
     return not (is_delegated_child_process_context() or _NON_DISPATCHER_OWNED_CONTEXT.get())
 
 
+@contextmanager
+def suppress_terminal_kanban_admission() -> Iterator[None]:
+    """Keep internal shell-backed operations on the generic child boundary.
+
+    The marker follows ``copy_context()`` into the bounded execution worker that
+    ultimately spawns the shell, while concurrent terminal calls remain admitted.
+    """
+    token = _TERMINAL_KANBAN_ADMISSION_SUPPRESSED.set(True)
+    try:
+        yield
+    finally:
+        _TERMINAL_KANBAN_ADMISSION_SUPPRESSED.reset(token)
+
+
 def explicit_board_intent_is_pinned() -> bool:
     """Whether an explicit kanban ``board=`` argument must still resolve through
     the dispatcher-injected env pins (``HERMES_KANBAN_DB`` & friends) rather than
@@ -124,6 +143,8 @@ def terminal_kanban_admission_env(
     trusted pair can be minted.
     """
     bridged = delegated_child_subprocess_env(env)
+    if _TERMINAL_KANBAN_ADMISSION_SUPPRESSED.get():
+        return bridged
     task_id = owned_kanban_task()
     raw_task_id = os.environ.get("HERMES_KANBAN_TASK") or ""
     run_id = os.environ.get("HERMES_KANBAN_RUN_ID") or ""

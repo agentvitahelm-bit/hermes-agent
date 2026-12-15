@@ -201,8 +201,9 @@ def test_host_published_env_cannot_reintroduce_identity_or_choose_fence(monkeypa
 
     generic_env = local._make_run_env({"WAYLAND_DISPLAY": "wayland-0"})
     terminal_env = local._make_terminal_run_env({"WAYLAND_DISPLAY": "wayland-0"})
+    background_env = ProcessRegistry._spawn_env({"WAYLAND_DISPLAY": "wayland-0"})
 
-    for env in (generic_env, terminal_env):
+    for env in (generic_env, terminal_env, background_env):
         assert env["DISPLAY"] == ":20"
         assert env["XAUTHORITY"] == "/run/hermes/xauth"
         assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/hermes/bus"
@@ -211,8 +212,9 @@ def test_host_published_env_cannot_reintroduce_identity_or_choose_fence(monkeypa
         assert not set(NATIVE_IDENTITY) & env.keys()
     assert TASK_ALIAS not in generic_env
     assert RUN_ALIAS not in generic_env
-    assert terminal_env[TASK_ALIAS] == "t_owned"
-    assert terminal_env[RUN_ALIAS] == "73"
+    for env in (terminal_env, background_env):
+        assert env[TASK_ALIAS] == "t_owned"
+        assert env[RUN_ALIAS] == "73"
 
 
 def test_local_foreground_command_uses_terminal_admission_bridge(monkeypatch, tmp_path):
@@ -280,3 +282,61 @@ def test_native_file_search_child_never_gets_admission_aliases(monkeypatch, tmp_
     assert TASK_ALIAS not in spawned_env
     assert RUN_ALIAS not in spawned_env
     assert not set(NATIVE_IDENTITY) & spawned_env.keys()
+
+
+def test_shell_file_search_child_never_gets_admission_aliases(monkeypatch, tmp_path):
+    from terminal_backends.local import LocalEnvironment
+    from tools.builtin.files.operations import ShellFileOperations
+
+    _set_owned_worker(monkeypatch)
+    operations = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    spawned_env = {}
+    real_popen = subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        spawned_env.update(kwargs["env"])
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(local.subprocess, "Popen", recording_popen)
+    result = operations.searcher._run_rg_bounded(
+        ["printf", shlex.quote("match\\n")], 5, timeout=10, native_ok=False
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == "match\n"
+    assert spawned_env[MARKER]
+    assert TASK_ALIAS not in spawned_env
+    assert RUN_ALIAS not in spawned_env
+    assert not set(NATIVE_IDENTITY) & spawned_env.keys()
+
+
+def test_background_terminal_env_preserves_published_bot_desktop_values(monkeypatch):
+    _set_owned_worker(monkeypatch)
+    monkeypatch.setattr(
+        "bots.desktop.runtime.host_published_env",
+        lambda: {
+            "DISPLAY": ":20",
+            "XAUTHORITY": "/run/hermes/xauth",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/hermes/bus",
+        },
+    )
+
+    env = ProcessRegistry._spawn_env({"WAYLAND_DISPLAY": "wayland-0"})
+
+    assert env["DISPLAY"] == ":20"
+    assert env["XAUTHORITY"] == "/run/hermes/xauth"
+    assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/hermes/bus"
+    assert "WAYLAND_DISPLAY" not in env
+    assert env[TASK_ALIAS] == "t_owned"
+    assert env[RUN_ALIAS] == "73"
+    assert not set(NATIVE_IDENTITY) & env.keys()
+
+
+def test_background_terminal_env_accepts_default_empty_overrides(monkeypatch):
+    _set_owned_worker(monkeypatch)
+
+    env = ProcessRegistry._spawn_env(None)
+
+    assert env[TASK_ALIAS] == "t_owned"
+    assert env[RUN_ALIAS] == "73"
+    assert env["PYTHONUNBUFFERED"] == "1"

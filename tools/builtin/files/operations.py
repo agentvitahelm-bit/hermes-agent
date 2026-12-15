@@ -33,6 +33,7 @@ from tools.builtin.files.models import (
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files import native as _native_io
+from agent.delegation_context import suppress_terminal_kanban_admission
 
 logger = logging.getLogger(__name__)
 
@@ -310,7 +311,11 @@ class Shell:
         if stdin_data is not None:
             kwargs["stdin_data"] = stdin_data
         effective_cwd = cwd or self.cwd
-        result = self.env.execute(command, cwd=effective_cwd, **kwargs)
+        # File/Linter/Searcher commands are internal implementation details, not
+        # model-requested terminal children. Their shell fallback must remain on
+        # the same alias-free boundary as native file I/O.
+        with suppress_terminal_kanban_admission():
+            result = self.env.execute(command, cwd=effective_cwd, **kwargs)
         exit_code = result.get("returncode", 0)
         output = result.get("output", "")
         # The command wrapper's own ``builtin cd -- <cwd> || exit 126`` failed: the
