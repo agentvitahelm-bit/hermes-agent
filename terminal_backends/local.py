@@ -65,6 +65,12 @@ _terminal_temp_pruned_once = False
 # server's .pid never changes mtime while its .log does, so age is judged per
 # GROUP (newest mtime sharing a stem) to keep pid/exit files of live sessions.
 _BG_GROUP_RE = re.compile(r"^(hermes_bg_[A-Za-z0-9_-]+)\.(log|pid|exit)$")
+# The only Bot Desktop publication keys a local child may receive. This mirrors
+# bots.desktop.sandbox_host.PUBLISHED_KEYS without importing the desktop stack at startup.
+_BOT_DESKTOP_PUBLISHED_KEYS = frozenset((
+    "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+))
 # An ``export -p`` line's name (``declare -x NAME=...``; ``export NAME=...`` in POSIX mode).
 _SNAPSHOT_EXPORT_NAME_RE = re.compile(rb"^(?:declare -[A-Za-z-]+|export) ([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 
@@ -951,10 +957,12 @@ def routed_terminal_base() -> dict:
 
 
 def _make_run_env(env: dict) -> dict:
-    """Build a run environment with a sane PATH and provider-var stripping, from
+    """Build a generic local child environment with a sane PATH and provider-var stripping, from
     :func:`routed_terminal_base` so the backend's own ``env`` and the served profile's own names
     are what the child sees. A local session's client toolchain (PATH, venv, nvm/pyenv/conda:
-    ``agent.session_client_env``) replaces the daemon's beneath the backend's own ``env``."""
+    ``agent.session_client_env``) replaces the daemon's beneath the backend's own ``env``.
+    Actual terminal command paths add admission aliases with :func:`_make_terminal_run_env`;
+    generic children such as native file search must not receive them."""
     from agent.session_client_env import toolchain_environ
     base = routed_terminal_base()
     run_env = _scrubbed_env(
@@ -971,16 +979,27 @@ def _make_run_env(env: dict) -> dict:
     # missing) → the seat env passes through untouched.
     try:
         from bots.desktop.runtime import host_published_env
-        published = host_published_env()
+        published = {
+            key: value for key, value in host_published_env().items()
+            if key in _BOT_DESKTOP_PUBLISHED_KEYS
+        }
     except Exception:
         published = {}
     if published:
         run_env.update(published)
         run_env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
-    run_env = terminal_kanban_admission_env(run_env)
     # A `hermes chat -q` this command runs is this turn's request, not a person's (agent.turn_lineage).
     mark_turn_child_env(run_env)
     return run_env
+
+
+def _make_terminal_run_env(env: dict) -> dict:
+    """Build the environment for an actual foreground or long-lived terminal command.
+
+    This is the narrow foreground admission bridge. Generic local subprocesses use
+    :func:`_make_run_env` and therefore never receive Kanban admission aliases.
+    """
+    return terminal_kanban_admission_env(_make_run_env(env))
 
 
 # --- Hermes venv / repo-root detection (module-level, computed once) ---
@@ -1598,7 +1617,7 @@ class LocalEnvironment(BaseEnvironment):
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:
         bash = _find_bash()
-        run_env = _make_run_env(self.env)
+        run_env = _make_terminal_run_env(self.env)
         handoff = getattr(self, "_secret_handoff", None)  # absent on bare test doubles (__new__)
         session_id = getattr(self, "_session_id", "")
         token = _secret_fd_token(session_id)
@@ -1700,7 +1719,7 @@ class LocalEnvironment(BaseEnvironment):
         from hermes_cli.process_identity import spawn_owned
         proc = spawn_owned(  # windows-footgun: ok — argv list, no shell; group kill gated on _IS_WINDOWS
             list(argv), purpose="long-lived environment process",
-            env=_make_run_env({**self.env, **(child_env or {})}), cwd=self.cwd,
+            env=_make_terminal_run_env({**self.env, **(child_env or {})}), cwd=self.cwd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             **({"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}))
         if not _IS_WINDOWS:

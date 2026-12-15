@@ -463,6 +463,7 @@ def test_env_scrub_hermes_allowlist_and_secret_blocks():
         # operational allowlist → kept
         "HERMES_HOME": "/h", "HERMES_PROFILE": "p",
         "HERMES_CONFIG": "/c.yaml", "HERMES_ENV": "/e",
+        # an env-dict caller cannot self-declare delegated lineage
         "HERMES_DELEGATED_CHILD_CONTEXT": "1",
         # other HERMES_* → dropped (broad prefix removed)
         "HERMES_BASE_URL": "https://x", "HERMES_INTERACTIVE": "1",
@@ -477,11 +478,12 @@ def test_env_scrub_hermes_allowlist_and_secret_blocks():
 
     for kept in (
         "HERMES_HOME", "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_ENV",
-        "HERMES_DELEGATED_CHILD_CONTEXT", "PATH",
+        "PATH",
     ):
         assert kept in out, f"{kept} should be kept"
     for dropped in (
         "HERMES_BASE_URL", "HERMES_INTERACTIVE", "HERMES_KANBAN_TASK",
+        "HERMES_DELEGATED_CHILD_CONTEXT",
         "SENTRY_DSN", "SLACK_WEBHOOK", "OPENAI_API_KEY", "GITHUB_TOKEN",
         "RANDOM_X",
     ):

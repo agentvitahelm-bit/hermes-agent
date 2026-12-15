@@ -8,6 +8,7 @@ closed for them without mutating the process-global environment.
 from __future__ import annotations
 
 import os
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Iterator, Mapping, MutableMapping, overload
@@ -29,6 +30,8 @@ KANBAN_ENV_KEYS: tuple[str, ...] = (
     "HERMES_KANBAN_GOAL_MODE", "HERMES_KANBAN_GOAL_MAX_TURNS",
     *KANBAN_ADMISSION_ENV_KEYS,
 )
+_KANBAN_ADMISSION_TASK_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_KANBAN_ADMISSION_RUN_ID_RE = re.compile(r"[1-9][0-9]{0,18}")
 
 
 @contextmanager
@@ -115,20 +118,18 @@ def terminal_kanban_admission_env(
 ) -> dict[str, str]:
     """Mint read-only admission aliases for a dispatcher-owned worker's terminal child.
 
-    The caller must first apply :func:`delegated_child_subprocess_env`: its fence
-    marker proves native worker mutation authority was removed. Caller-provided
-    aliases are always discarded, including when no trusted pair can be minted.
+    The generic child scrub is applied here as a defence-in-depth boundary, so data
+    merged after an earlier scrub cannot restore worker mutation authority or choose
+    the fence. Caller-provided aliases are always discarded, including when no
+    trusted pair can be minted.
     """
-    bridged = dict(env)
-    for key in KANBAN_ADMISSION_ENV_KEYS:
-        bridged.pop(key, None)
+    bridged = delegated_child_subprocess_env(env)
     task_id = owned_kanban_task()
-    run_id = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
-    try:
-        valid_run_id = int(run_id) > 0
-    except ValueError:
-        valid_run_id = False
-    if task_id and valid_run_id and bridged.get(DELEGATED_CHILD_ENV_MARKER):
+    raw_task_id = os.environ.get("HERMES_KANBAN_TASK") or ""
+    run_id = os.environ.get("HERMES_KANBAN_RUN_ID") or ""
+    valid_task_id = raw_task_id == task_id and _KANBAN_ADMISSION_TASK_RE.fullmatch(task_id)
+    valid_run_id = _KANBAN_ADMISSION_RUN_ID_RE.fullmatch(run_id)
+    if valid_task_id and valid_run_id and bridged.get(DELEGATED_CHILD_ENV_MARKER):
         bridged[KANBAN_ADMISSION_TASK_ENV] = task_id
         bridged[KANBAN_ADMISSION_RUN_ID_ENV] = run_id
     return bridged
@@ -149,8 +150,10 @@ def _fenced_kanban_root() -> str:
         return "1"
 
 
-def scrub_kanban_env(env: Mapping[str, str] | MutableMapping[str, str]) -> dict[str, str]:
-    """Remove worker identity, retaining board/location and an inherited write fence.
+def scrub_kanban_env(
+    env: Mapping[str, str] | MutableMapping[str, str], *, fenced: bool = True,
+) -> dict[str, str]:
+    """Remove worker identity, retaining board/location and an authoritative write fence.
 
     TASK absence alone would promote a descendant to an orchestrator. The marker
     survives later execs, including scripts that remove TASK themselves. This is
@@ -159,15 +162,21 @@ def scrub_kanban_env(env: Mapping[str, str] | MutableMapping[str, str]) -> dict[
     The marker's value is the fenced board ROOT, so the fence applies to the lineage's
     board and not to every Kanban DB the descendant touches: a child running a repro
     against a temp ``HERMES_HOME`` got a silently read-only board there. An inherited
-    path-valued marker is kept (a grandchild that moved HERMES_HOME must not re-fence
-    onto its scratch root and unfence the real one).
+    process marker is kept (a grandchild that moved HERMES_HOME must not re-fence onto
+    its scratch root and unfence the real one); a caller-provided env cannot choose it.
     """
-    cleaned = {k: v for k, v in env.items() if k not in KANBAN_ENV_KEYS}
+    cleaned = {
+        k: v for k, v in env.items()
+        if k not in KANBAN_ENV_KEYS and k != DELEGATED_CHILD_ENV_MARKER
+    }
     # Only the gateway mints ``kanban`` sessions: a descendant ``hermes chat`` sending it is refused.
     if cleaned.get("HERMES_SESSION_SOURCE") == "kanban":
         del cleaned["HERMES_SESSION_SOURCE"]
-    inherited = str(env.get(DELEGATED_CHILD_ENV_MARKER) or "")
-    cleaned[DELEGATED_CHILD_ENV_MARKER] = inherited if inherited and inherited != "1" else _fenced_kanban_root()
+    if fenced:
+        inherited = str(os.environ.get(DELEGATED_CHILD_ENV_MARKER) or "")
+        cleaned[DELEGATED_CHILD_ENV_MARKER] = (
+            inherited if inherited and inherited != "1" else _fenced_kanban_root()
+        )
     return cleaned
 
 
@@ -208,10 +217,22 @@ def delegated_child_subprocess_env(
 ) -> dict[str, str] | None:
     """Carry worker/delegate descendant denial across a real process spawn.
 
-    Location and credentials are untouched; callers retain their existing secret policy.
-    Dispatcher workers and supervised tool transports grant their own explicit scope.
+    Native and admission identity keys are removed from every explicit child env,
+    even partial or spoofed carriers. A write-fence marker is added only when the
+    current process is an actual worker/delegated lineage; values merely supplied in
+    *env* cannot create that lineage or select its fence. Location and credentials are
+    untouched; callers retain their existing secret policy. Dispatcher workers and
+    supervised tool transports grant their own explicit scope.
     """
-    if not (is_delegated_child_process_context() or os.environ.get("HERMES_KANBAN_TASK")
-            or (env and (env.get("HERMES_KANBAN_TASK") or env.get(DELEGATED_CHILD_ENV_MARKER)))):
-        return None if env is None else dict(env)
-    return scrub_kanban_env(os.environ if env is None else env)
+    lineage = bool(
+        is_delegated_child_process_context()
+        or os.environ.get("HERMES_KANBAN_TASK")
+    )
+    source = os.environ if env is None else env
+    has_identity = (
+        any(key in source for key in KANBAN_ENV_KEYS)
+        or DELEGATED_CHILD_ENV_MARKER in source
+    )
+    if env is None and not (lineage or has_identity):
+        return None
+    return scrub_kanban_env(source, fenced=lineage)

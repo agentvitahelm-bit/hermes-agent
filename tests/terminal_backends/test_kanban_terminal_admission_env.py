@@ -1,10 +1,17 @@
 """Terminal children receive read-only Kanban admission identity, never worker authority."""
 
 from contextlib import nullcontext
+import shlex
+import subprocess
+import sys
 
 import pytest
 
-from agent.delegation_context import delegated_child_context, non_dispatcher_owned_context
+from agent.delegation_context import (
+    delegated_child_context,
+    delegated_child_subprocess_env,
+    non_dispatcher_owned_context,
+)
 from terminal_backends import local
 from terminal_backends.process_registry import ProcessRegistry
 
@@ -29,7 +36,7 @@ def _clean_kanban_identity(monkeypatch):
 @pytest.fixture(params=("foreground", "background"))
 def terminal_env_builder(request):
     if request.param == "foreground":
-        return local._make_run_env
+        return local._make_terminal_run_env
     return ProcessRegistry._spawn_env
 
 
@@ -49,7 +56,7 @@ def _set_owned_worker(monkeypatch, *, task: str = "t_owned", run_id: str = "73")
 def test_owned_worker_terminal_env_bridges_only_exact_readonly_aliases(
     monkeypatch, terminal_env_builder
 ):
-    _set_owned_worker(monkeypatch, task="  t_owned  ", run_id=" 73 ")
+    _set_owned_worker(monkeypatch, task="t_owned", run_id="73")
     caller_env = {TASK_ALIAS: "spoof-task", RUN_ALIAS: "999"}
 
     env = terminal_env_builder(caller_env)
@@ -90,7 +97,20 @@ def test_non_owner_terminal_env_refuses_spoofed_admission_aliases(
 
 @pytest.mark.parametrize(
     ("task", "run_id"),
-    (("", "73"), ("t_owned", ""), ("t_owned", "not-a-run")),
+    (
+        ("", "73"),
+        ("_bad", "73"),
+        ("bad/task", "73"),
+        (" bad", "73"),
+        ("A" * 129, "73"),
+        ("t_owned", ""),
+        ("t_owned", "0"),
+        ("t_owned", "+1"),
+        ("t_owned", "01"),
+        ("t_owned", "1" * 20),
+        ("t_owned", "not-a-run"),
+        ("t_owned", " 73"),
+    ),
 )
 def test_terminal_env_requires_complete_valid_native_identity(
     monkeypatch, terminal_env_builder, task, run_id
@@ -101,6 +121,118 @@ def test_terminal_env_requires_complete_valid_native_identity(
 
     assert TASK_ALIAS not in env
     assert RUN_ALIAS not in env
+
+
+@pytest.mark.parametrize(
+    ("task", "run_id"),
+    (
+        ("A", "1"),
+        ("A" + "a._:-0Z" * 18 + "a", "9" * 19),
+    ),
+)
+def test_terminal_env_accepts_exact_admission_identity_boundaries(
+    monkeypatch, terminal_env_builder, task, run_id
+):
+    assert len(task) in (1, 128)
+    _set_owned_worker(monkeypatch, task=task, run_id=run_id)
+
+    env = terminal_env_builder({})
+
+    assert env[TASK_ALIAS] == task
+    assert env[RUN_ALIAS] == run_id
+
+
+@pytest.mark.parametrize(
+    "spoof",
+    (
+        {"HERMES_KANBAN_RUN_ID": "73"},
+        {"HERMES_KANBAN_CLAIM_LOCK": "claim-secret"},
+        {"HERMES_KANBAN_RUN_ID": "73", "HERMES_KANBAN_CLAIM_LOCK": "claim-secret"},
+        {TASK_ALIAS: "spoof-task", RUN_ALIAS: "999"},
+        {MARKER: "/caller-controlled"},
+    ),
+)
+def test_generic_child_unconditionally_removes_partial_or_spoofed_identity(spoof):
+    env = delegated_child_subprocess_env({"PATH": "/usr/bin:/bin", **spoof})
+
+    assert env["PATH"] == "/usr/bin:/bin"
+    assert not {*NATIVE_IDENTITY, TASK_ALIAS, RUN_ALIAS, MARKER} & env.keys()
+
+
+@pytest.mark.parametrize(
+    "partial",
+    (
+        {"HERMES_KANBAN_RUN_ID": "73"},
+        {"HERMES_KANBAN_CLAIM_LOCK": "claim-secret"},
+        {TASK_ALIAS: "spoof-task", RUN_ALIAS: "999"},
+    ),
+)
+def test_implicit_generic_child_unconditionally_removes_partial_identity(
+    monkeypatch, partial
+):
+    for key, value in partial.items():
+        monkeypatch.setenv(key, value)
+
+    env = delegated_child_subprocess_env()
+
+    assert env is not None
+    assert not {*NATIVE_IDENTITY, TASK_ALIAS, RUN_ALIAS, MARKER} & env.keys()
+
+
+def test_host_published_env_cannot_reintroduce_identity_or_choose_fence(monkeypatch):
+    _set_owned_worker(monkeypatch)
+    monkeypatch.setattr(
+        "agent.delegation_context._fenced_kanban_root", lambda: "/trusted/board-root"
+    )
+    monkeypatch.setattr(
+        "bots.desktop.runtime.host_published_env",
+        lambda: {
+            "DISPLAY": ":20",
+            "XAUTHORITY": "/run/hermes/xauth",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/hermes/bus",
+            "HERMES_KANBAN_TASK": "published-spoof",
+            "HERMES_KANBAN_RUN_ID": "999",
+            "HERMES_KANBAN_CLAIM_LOCK": "published-secret",
+            TASK_ALIAS: "published-alias",
+            RUN_ALIAS: "999",
+            MARKER: "/attacker-selected-root",
+        },
+    )
+
+    generic_env = local._make_run_env({"WAYLAND_DISPLAY": "wayland-0"})
+    terminal_env = local._make_terminal_run_env({"WAYLAND_DISPLAY": "wayland-0"})
+
+    for env in (generic_env, terminal_env):
+        assert env["DISPLAY"] == ":20"
+        assert env["XAUTHORITY"] == "/run/hermes/xauth"
+        assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/hermes/bus"
+        assert "WAYLAND_DISPLAY" not in env
+        assert env[MARKER] == "/trusted/board-root"
+        assert not set(NATIVE_IDENTITY) & env.keys()
+    assert TASK_ALIAS not in generic_env
+    assert RUN_ALIAS not in generic_env
+    assert terminal_env[TASK_ALIAS] == "t_owned"
+    assert terminal_env[RUN_ALIAS] == "73"
+
+
+def test_local_foreground_command_uses_terminal_admission_bridge(monkeypatch, tmp_path):
+    from terminal_backends.local import LocalEnvironment
+
+    _set_owned_worker(monkeypatch)
+    monkeypatch.setattr(
+        "agent.delegation_context._fenced_kanban_root", lambda: "/trusted/board-root"
+    )
+    terminal = LocalEnvironment(cwd=str(tmp_path))
+
+    result = terminal.execute(
+        "printf '%s|%s|%s|%s|%s|%s\\n' "
+        '"$HERMES_KANBAN_ADMISSION_TASK" "$HERMES_KANBAN_ADMISSION_RUN_ID" '
+        '"$HERMES_DELEGATED_CHILD_CONTEXT" "${HERMES_KANBAN_TASK+present}" '
+        '"${HERMES_KANBAN_RUN_ID+present}" "${HERMES_KANBAN_CLAIM_LOCK+present}"'
+    )
+
+    assert result["returncode"] == 0
+    assert result["output"].strip() == "t_owned|73|/trusted/board-root|||"
 
 
 def test_generic_nonterminal_child_never_gets_admission_aliases(monkeypatch):
@@ -121,3 +253,30 @@ def test_generic_nonterminal_child_never_gets_admission_aliases(monkeypatch):
     assert RUN_ALIAS not in env
     assert "HERMES_KANBAN_TASK" not in env
     assert "HERMES_KANBAN_RUN_ID" not in env
+
+
+def test_native_file_search_child_never_gets_admission_aliases(monkeypatch, tmp_path):
+    from terminal_backends.local import LocalEnvironment
+    from tools.builtin.files import search as search_mod
+    from tools.builtin.files.operations import ShellFileOperations
+
+    _set_owned_worker(monkeypatch)
+    operations = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    spawned_env = {}
+    real_popen = subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        spawned_env.update(kwargs["env"])
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(search_mod.subprocess, "Popen", recording_popen)
+    result = operations.searcher._run_rg_native(
+        [sys.executable, "-c", shlex.quote("print('match')")], 5, timeout=10
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == "match\n"
+    assert spawned_env[MARKER]
+    assert TASK_ALIAS not in spawned_env
+    assert RUN_ALIAS not in spawned_env
+    assert not set(NATIVE_IDENTITY) & spawned_env.keys()
