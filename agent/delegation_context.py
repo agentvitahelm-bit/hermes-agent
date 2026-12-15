@@ -18,7 +18,11 @@ _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_
 # so delegate_task-specific behaviour (subprocess env scrubbing, its error strings) is unchanged.
 _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatcher_owned_context", default=False)
 # Foreground execution is shared by the terminal tool and internal shell-backed
-# file operations. Only the former may bridge read-only Kanban admission identity.
+# operations. Admission is opt-in around the actual model terminal launch and can
+# still be suppressed by an internal operation nested under that launch context.
+_TERMINAL_KANBAN_ADMISSION_ENABLED: ContextVar[bool] = ContextVar(
+    "hermes_terminal_kanban_admission_enabled", default=False
+)
 _TERMINAL_KANBAN_ADMISSION_SUPPRESSED: ContextVar[bool] = ContextVar(
     "hermes_terminal_kanban_admission_suppressed", default=False
 )
@@ -88,6 +92,20 @@ def is_dispatcher_owned_worker_context() -> bool:
 
 
 @contextmanager
+def terminal_kanban_admission() -> Iterator[None]:
+    """Allow the actual model terminal foreground/background launch to mint aliases.
+
+    Environment bootstrap, generic ``execute()`` callers, and long-lived backend
+    services stay alias-free because the default is closed.
+    """
+    token = _TERMINAL_KANBAN_ADMISSION_ENABLED.set(True)
+    try:
+        yield
+    finally:
+        _TERMINAL_KANBAN_ADMISSION_ENABLED.reset(token)
+
+
+@contextmanager
 def suppress_terminal_kanban_admission() -> Iterator[None]:
     """Keep internal shell-backed operations on the generic child boundary.
 
@@ -143,7 +161,10 @@ def terminal_kanban_admission_env(
     trusted pair can be minted.
     """
     bridged = delegated_child_subprocess_env(env)
-    if _TERMINAL_KANBAN_ADMISSION_SUPPRESSED.get():
+    if (
+        not _TERMINAL_KANBAN_ADMISSION_ENABLED.get()
+        or _TERMINAL_KANBAN_ADMISSION_SUPPRESSED.get()
+    ):
         return bridged
     task_id = owned_kanban_task()
     raw_task_id = os.environ.get("HERMES_KANBAN_TASK") or ""
