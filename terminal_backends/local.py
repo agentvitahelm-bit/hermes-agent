@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent.delegation_context import terminal_kanban_admission_env
 from agent.runtime_cwd import process_cwd
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
@@ -405,7 +406,7 @@ def _terminal_env(env: dict) -> dict:
     path_key = _path_env_key(env)
     if path_key is not None:
         env[path_key] = _user_tools_first(env[path_key])
-    return mark_turn_child_env(env)
+    return mark_turn_child_env(terminal_kanban_admission_env(env))
 
 
 def hermes_subprocess_env(
@@ -976,6 +977,7 @@ def _make_run_env(env: dict) -> dict:
     if published:
         run_env.update(published)
         run_env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
+    run_env = terminal_kanban_admission_env(run_env)
     # A `hermes chat -q` this command runs is this turn's request, not a person's (agent.turn_lineage).
     mark_turn_child_env(run_env)
     return run_env

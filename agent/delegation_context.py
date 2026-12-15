@@ -18,10 +18,16 @@ _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_
 _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatcher_owned_context", default=False)
 
 DELEGATED_CHILD_ENV_MARKER = "HERMES_DELEGATED_CHILD_CONTEXT"
+KANBAN_ADMISSION_TASK_ENV = "HERMES_KANBAN_ADMISSION_TASK"
+KANBAN_ADMISSION_RUN_ID_ENV = "HERMES_KANBAN_ADMISSION_RUN_ID"
+KANBAN_ADMISSION_ENV_KEYS: tuple[str, str] = (
+    KANBAN_ADMISSION_TASK_ENV, KANBAN_ADMISSION_RUN_ID_ENV,
+)
 
 KANBAN_ENV_KEYS: tuple[str, ...] = (
     "HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID", "HERMES_KANBAN_CLAIM_LOCK",
     "HERMES_KANBAN_GOAL_MODE", "HERMES_KANBAN_GOAL_MAX_TURNS",
+    *KANBAN_ADMISSION_ENV_KEYS,
 )
 
 
@@ -102,6 +108,30 @@ def owned_kanban_task() -> str:
     if not is_dispatcher_owned_worker_context():
         return ""
     return (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
+
+
+def terminal_kanban_admission_env(
+    env: Mapping[str, str] | MutableMapping[str, str],
+) -> dict[str, str]:
+    """Mint read-only admission aliases for a dispatcher-owned worker's terminal child.
+
+    The caller must first apply :func:`delegated_child_subprocess_env`: its fence
+    marker proves native worker mutation authority was removed. Caller-provided
+    aliases are always discarded, including when no trusted pair can be minted.
+    """
+    bridged = dict(env)
+    for key in KANBAN_ADMISSION_ENV_KEYS:
+        bridged.pop(key, None)
+    task_id = owned_kanban_task()
+    run_id = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+    try:
+        valid_run_id = int(run_id) > 0
+    except ValueError:
+        valid_run_id = False
+    if task_id and valid_run_id and bridged.get(DELEGATED_CHILD_ENV_MARKER):
+        bridged[KANBAN_ADMISSION_TASK_ENV] = task_id
+        bridged[KANBAN_ADMISSION_RUN_ID_ENV] = run_id
+    return bridged
 
 
 def is_delegated_child_process_context() -> bool:
